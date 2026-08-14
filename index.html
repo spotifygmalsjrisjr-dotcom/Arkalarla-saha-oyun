@@ -1,0 +1,114 @@
+
+<!doctype html><html lang="tr"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Stadyum 3D Futbol</title>
+<style>
+*{box-sizing:border-box}body{margin:0;overflow:hidden;font-family:Arial;background:#06130b;color:white}
+canvas{display:block}.screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#041009cc;z-index:20}
+.card{width:min(92vw,440px);padding:24px;border-radius:22px;background:#14241aee;border:1px solid #ffffff22;box-shadow:0 20px 70px #0009}
+h1{text-align:center;margin:0 0 8px}.sub{text-align:center;color:#b9c7bd;margin-bottom:18px}
+input,button{width:100%;padding:15px;margin-top:10px;border:0;border-radius:13px;font-size:17px}
+input{background:#fff;color:#111}button{font-weight:bold}.create{background:#23a455;color:#fff}.join{background:#f1f1f1;color:#111}
+.row{display:flex;gap:10px}.row button{flex:1}.red{background:#e93642;color:white}.blue{background:#1677ff;color:white}
+.hidden{display:none!important}.code{font-size:34px;text-align:center;letter-spacing:8px;background:#07140b;padding:14px;border-radius:14px;margin:12px 0}
+#hud{position:fixed;inset:0;z-index:5;pointer-events:none}.pill{position:absolute;background:#0009;padding:9px 14px;border-radius:12px}
+#roomHud{top:12px;left:12px}.players{top:12px;right:12px}.hint{bottom:12px;left:50%;transform:translateX(-50%)}
+#joy{position:absolute;bottom:22px;left:20px;width:130px;height:130px;border-radius:50%;background:#ffffff22;border:2px solid #ffffff30;pointer-events:auto}
+#stick{width:54px;height:54px;position:absolute;left:36px;top:36px;border-radius:50%;background:#ffffffbb}
+#actions{position:absolute;right:16px;bottom:25px;display:flex;gap:10px;pointer-events:auto}
+#actions button{width:76px;height:76px;border-radius:50%;padding:0;background:#ffffffdd}
+</style></head><body>
+
+<div id="menu" class="screen"><div class="card">
+<h1>⚽ STADYUM FUTBOL</h1><div class="sub">Arkadaşlarınla aynı 3D stadyumda oyna</div>
+<input id="name" maxlength="16" placeholder="İsmini yaz">
+<div class="row"><button class="create" id="create">🏟️ Oda Kur</button><button class="join" id="showJoin">🚪 Odaya Katıl</button></div>
+<div id="joinBox" class="hidden"><input id="code" maxlength="5" placeholder="Oda kodu"><button class="join" id="join">Odaya Gir</button></div>
+</div></div>
+
+<div id="lobby" class="screen hidden"><div class="card">
+<h1>🏟️ Stadyum Lobisi</h1><div class="sub">Arkadaşların da aynı stadyuma geldi</div>
+<div class="code" id="codeView"></div>
+<div id="count" class="sub"></div>
+<div id="teams" class="sub"></div>
+<div class="row"><button class="red" onclick="team('red')">🔴 Kırmızı</button><button class="blue" onclick="team('blue')">🔵 Mavi</button></div>
+<div id="list" class="sub"></div><button id="start">⚽ Maçı Başlat</button>
+</div></div>
+
+<div id="hud" class="hidden"><div id="roomHud" class="pill"></div><div id="players" class="pill players"></div>
+<div class="pill hint">🏟️ Maç başlamadan stadyumda dolaşabilirsin</div>
+<div id="joy"><div id="stick"></div></div><div id="actions"><button id="pass">PAS</button><button id="shoot">ŞUT</button></div></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js";
+const socket=io();let me,scene,camera,renderer,local,roomCode,others=new Map(),started=false;
+const $=x=>document.querySelector(x), menu=$("#menu"),lobby=$("#lobby"),hud=$("#hud"),name=$("#name");
+$("#showJoin").onclick=()=>$("#joinBox").classList.remove("hidden");
+$("#create").onclick=()=>socket.emit("createRoom",{name:name.value.trim()||"Oyuncu"});
+$("#join").onclick=()=>socket.emit("joinRoom",{code:$("#code").value,name:name.value.trim()||"Oyuncu"});
+window.team=t=>socket.emit("chooseTeam",t);$("#start").onclick=()=>socket.emit("startMatch");
+
+socket.on("roomJoined",d=>{roomCode=d.code;menu.classList.add("hidden");lobby.classList.remove("hidden");$("#codeView").textContent=d.code;build3D();});
+socket.on("players",ps=>{
+ me=ps.find(p=>p.id===socket.id); $("#count").textContent=`Oyuncular: ${ps.length}/4`;
+ $("#teams").innerHTML=`🔴 ${ps.filter(p=>p.team==="red").length}/2 &nbsp;&nbsp; 🔵 ${ps.filter(p=>p.team==="blue").length}/2`;
+ $("#list").innerHTML=ps.map(p=>`${p.name} — ${p.team==="red"?"🔴 Kırmızı":p.team==="blue"?"🔵 Mavi":"Takım seçmedi"}`).join("<br>");
+ if(scene)sync(ps);
+});
+socket.on("playerMove",p=>{let o=others.get(p.id);if(o){o.position.set(p.x,1,p.z);o.rotation.y=p.rot}});
+socket.on("errorMsg",m=>alert(m));
+socket.on("matchStart",()=>{started=true;lobby.classList.add("hidden");hud.classList.remove("hidden");$("#roomHud").textContent="Oda: "+roomCode;});
+
+function mat(c){return new THREE.MeshStandardMaterial({color:c})}
+function build3D(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x8bb7d0);
+ camera=new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,200);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);document.body.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0xffffff,0x304b32,2.2));
+ let sun=new THREE.DirectionalLight(0xffffff,2.5);sun.position.set(10,18,5);scene.add(sun);
+
+ // Saha
+ let field=new THREE.Mesh(new THREE.BoxGeometry(30,.2,18),mat(0x23863d));field.position.y=-.1;scene.add(field);
+ const white=new THREE.MeshBasicMaterial({color:0xffffff});
+ const ln=(w,d,x,z)=>{let m=new THREE.Mesh(new THREE.BoxGeometry(w,.025,d),white);m.position.set(x,.02,z);scene.add(m)};
+ ln(.09,18,0,0);ln(30,.09,0,-9);ln(30,.09,0,9);ln(.09,18,-15,0);ln(.09,18,15,0);
+ let ring=new THREE.Mesh(new THREE.RingGeometry(2.5,2.58,64),new THREE.MeshBasicMaterial({color:0xffffff,side:THREE.DoubleSide}));ring.rotation.x=-Math.PI/2;ring.position.y=.03;scene.add(ring);
+
+ // Tribünler
+ for(let side of [-1,1]){
+   let trib=new THREE.Mesh(new THREE.BoxGeometry(34,5,7),mat(0x555b63));trib.position.set(0,2.2,side*13);scene.add(trib);
+   for(let r=0;r<4;r++)for(let c=0;c<16;c++){
+     let seat=new THREE.Mesh(new THREE.BoxGeometry(1.1,.45,.75),mat(r%2?0x1b5ca8:0xb52c35));
+     seat.position.set(-12.5+c*1.65,.7+r*1.0,side*(10+r*1.45));scene.add(seat);
+   }
+ }
+ // Floodlights
+ for(let x of [-13,13])for(let z of [-10,10]){
+   let pole=new THREE.Mesh(new THREE.CylinderGeometry(.12,.18,10,8),mat(0x333333));pole.position.set(x,5,z);scene.add(pole);
+   let lamp=new THREE.Mesh(new THREE.BoxGeometry(1.4,.5,.4),mat(0xffffff));lamp.position.set(x,10,z);scene.add(lamp);
+ }
+ // Goals
+ for(let x of [-15,15]){
+   let g=new THREE.Group();
+   let posts=[[0,1.4,-2.5],[0,1.4,2.5],[0,2.8,0]];
+   posts.forEach(p=>{let q=new THREE.Mesh(new THREE.CylinderGeometry(.07,.07,2.8,8),white);q.position.set(x,p[1],p[2]);if(p[2]===0)q.rotation.z=Math.PI/2;g.add(q)});
+   scene.add(g);
+ }
+ // Ball
+ let ball=new THREE.Mesh(new THREE.SphereGeometry(.35,20,20),mat(0xffffff));ball.position.set(0,.35,0);scene.add(ball);
+ if(!local){local=new THREE.Mesh(new THREE.CapsuleGeometry(.4,1,4,8),mat(0x23a455));scene.add(local)}
+ local.position.set(me?.x||0,1,me?.z||4);sync([]);
+ requestAnimationFrame(loop);
+}
+function sync(ps){if(!scene)return;ps.filter(p=>p.id!==socket.id).forEach(p=>{let o=others.get(p.id);if(!o){o=new THREE.Mesh(new THREE.CapsuleGeometry(.4,1,4,8),mat(p.team==="red"?0xe93642:p.team==="blue"?0x1677ff:0xffffff));scene.add(o);others.set(p.id,o)}o.position.set(p.x,1,p.z)});for(let [id,o] of others)if(!ps.some(p=>p.id===id)){scene.remove(o);others.delete(id)}}
+let dx=0,dz=0,drag=false;
+$("#joy").addEventListener("pointerdown",e=>{drag=true;$("#joy").setPointerCapture(e.pointerId);joy(e)});
+$("#joy").addEventListener("pointermove",e=>{if(drag)joy(e)});
+$("#joy").addEventListener("pointerup",()=>{drag=false;dx=dz=0;$("#stick").style.left="36px";$("#stick").style.top="36px"});
+function joy(e){let r=$("#joy").getBoundingClientRect(),x=e.clientX-r.left-r.width/2,y=e.clientY-r.top-r.height/2,m=45,l=Math.hypot(x,y);if(l>m){x*=m/l;y*=m/l}dx=x/m;dz=y/m;$("#stick").style.left=36+x+"px";$("#stick").style.top=36+y+"px"}
+function loop(){requestAnimationFrame(loop);if(local){local.position.x=Math.max(-13.5,Math.min(13.5,local.position.x+dx*.12));local.position.z=Math.max(-8,Math.min(8,local.position.z+dz*.12));camera.position.set(local.position.x,2.25,local.position.z+3.2);camera.lookAt(local.position.x,1,local.position.z-4);socket.emit("move",{x:local.position.x,z:local.position.z,rot:local.rotation.y})}renderer.render(scene,camera)}
+addEventListener("resize",()=>{if(camera){camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)}})
+$("#pass").onclick=()=>alert("Pas sistemi sıradaki sürümde.");
+$("#shoot").onclick=()=>alert("Şut sistemi sıradaki sürümde.");
+</script></body></html>
